@@ -50,8 +50,8 @@ images=(
 )
 
 for image in "${images[@]}"; do
-  if ! docker image inspect "${image}" >/dev/null 2>&1; then
-    echo "error: Docker image ${image} does not exist locally." >&2
+  if ! docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
+    echo "error: Docker image ${image} for ${IXIMIUZ_IMAGE_PLATFORM} does not exist locally." >&2
     exit 1
   fi
 done

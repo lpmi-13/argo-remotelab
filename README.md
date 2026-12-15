@@ -135,23 +135,42 @@ unavailable until the app answers.
 
 ## Publish an iximiuz rootfs image
 
-After signing in to GHCR with Docker, run one command:
+Sign Docker in to GHCR with a GitHub token that has `write:packages`. If you
+use GitHub CLI, refresh its scope and pass the token directly to Docker:
+
+```bash
+gh auth refresh -h github.com -s write:packages
+gh auth token -h github.com -u lpmi-13 | docker login ghcr.io -u lpmi-13 --password-stdin
+```
+
+Then publish with:
 
 ```bash
 bash scripts/publish-rootfs-image.sh
 ```
 
-The command picks the next version after `DEFAULT_FIRST_PARTY_IMAGE_TAG` in
-`scripts/lib/versions.sh` (for example, `v12` becomes `v13`), then rebuilds and
-pushes all six first-party images and the rootfs image under that tag. To choose
-the tag yourself, pass it as the only argument. After the rootfs push succeeds, it updates the application image
+The command uses the tag in `scripts/lib/publish-target-tag`, then rebuilds and
+pushes all six first-party images and the rootfs image under that tag. Repeating
+the command after a failed build uses the same tag. After a successful publish,
+repeating it exits without rebuilding or publishing. To start another release,
+pass the new tag as the only argument; the script records it before building so a
+failed attempt can be retried without arguments. If the target file is absent,
+pass a tag explicitly before publishing.
+After the rootfs push succeeds, it updates the application image
 references, `scripts/lib/versions.sh`, and
 `playground/iximiuz/manifest.yaml` to use the new tag, then updates the remote
 iximiuz playground with `labctl playground update`. Install `labctl` first;
 the command checks `labctl auth whoami` and runs `labctl auth login` if needed
 before building. If the remote update fails after the push, retry it without
 rebuilding with `bash scripts/publish-rootfs-image.sh --sync-remote`. Use a
-fresh tag for each release so new playground sessions pull the new image.
+fresh tag for each release so new playground sessions pull the new image. Commit
+`scripts/lib/publish-target-tag` with the updated version references so a fresh
+checkout uses the same no-argument target.
+
+The iximiuz base rootfs is available only for `linux/amd64`. The publish
+builder uses that platform for all six lab images, the pulled runtime images,
+the preloaded image archive, and the rootfs. Publishing from Apple Silicon
+therefore requires a Docker engine that can build `linux/amd64` images.
 
 The rootfs preloads ten Kubernetes images: the six lab images, PostgreSQL,
 Gitea, Argo CD, and Redis. The PostgreSQL and Gitea init containers reuse their

@@ -44,7 +44,14 @@ class PublishRootfsImageTests(unittest.TestCase):
         self._write_executable("docker", """#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\\n' "$*" >> "$CALL_LOG"
-if [[ "$1" == save ]]; then : > "$3"; fi
+if [[ "$1 $2" == 'image inspect' && "${MISMATCH_IMAGE:-}" == "${5:-}" && ! -f "$PULLED_MARKER" ]]; then exit 1; fi
+if [[ "$1" == pull && "${MISMATCH_IMAGE:-}" == "${4:-}" ]]; then : > "$PULLED_MARKER"; fi
+if [[ "$1" == save ]]; then : > "$5"; fi
+if [[ "$1" == build && "${FAIL_FIRST_BUILD:-0}" == 1 ]]; then exit 53; fi
+if [[ "$1" == push && "${AUTH_REJECTED:-0}" == 1 ]]; then
+  echo 'error from registry: unauthenticated: User cannot be authenticated with the token provided.' >&2
+  exit 53
+fi
 if [[ "$1" == push && "$2" == *-rootfs:* && "${FAIL_ROOTFS_PUSH:-0}" == 1 ]]; then exit 53; fi
 """)
         self._write_executable("labctl", """#!/usr/bin/env bash
@@ -64,11 +71,14 @@ esac
 """)
         self.log = self.fixture / "calls.log"
         self.auth_marker = self.fixture / "authenticated"
+        self.pulled_marker = self.fixture / "pulled"
+        self.publish_tag_file = self.repo / "scripts/lib/publish-target-tag"
         self.env = os.environ.copy()
         self.env.update(
             PATH=f"{self.bin_dir}:/usr/bin:/bin",
             CALL_LOG=str(self.log),
             AUTH_MARKER=str(self.auth_marker),
+            PULLED_MARKER=str(self.pulled_marker),
             PLAYGROUND_NAME=PLAYGROUND_NAME,
             TEST_TAG=TAG,
         )
@@ -108,12 +118,79 @@ esac
     def test_failed_rootfs_push_does_not_change_manifest_or_update_playground(self):
         result = self._run(TAG, FAIL_ROOTFS_PUSH="1")
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.publish_tag_file.read_text().strip(), TAG)
         self.assertIn(f"docker push ghcr.io/lpmi-13/argo-remotelab-k3s-rootfs:{TAG}", self._calls())
         self.assertFalse(any(call.startswith("labctl playground update") for call in self._calls()))
         self.assertNotIn(
             f"argo-remotelab-k3s-rootfs:{TAG}",
             (self.repo / "playground/iximiuz/manifest.yaml").read_text(),
         )
+
+        self.log.write_text("")
+        retry = self._run()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn(f"docker push ghcr.io/lpmi-13/argo-remotelab-k3s-rootfs:{TAG}", self._calls())
+        self.assertIn(
+            f"argo-remotelab-k3s-rootfs:{TAG}",
+            (self.repo / "playground/iximiuz/manifest.yaml").read_text(),
+        )
+
+    def test_rejected_ghcr_credentials_stop_before_retry_or_manifest_update(self):
+        result = self._run(TAG, AUTH_REJECTED="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("write:packages", result.stderr)
+        pushes = [call for call in self._calls() if call.startswith("docker push ")]
+        self.assertEqual(pushes, [
+            f"docker push ghcr.io/lpmi-13/argo-remotelab-scenario-controller:{TAG}"
+        ])
+        self.assertFalse(any(call.startswith("labctl playground update") for call in self._calls()))
+        self.assertNotIn(
+            f"argo-remotelab-k3s-rootfs:{TAG}",
+            (self.repo / "playground/iximiuz/manifest.yaml").read_text(),
+        )
+
+    def test_no_argument_retry_reuses_tag_after_build_failure(self):
+        first = self._run(TAG, FAIL_FIRST_BUILD="1")
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(self.publish_tag_file.read_text().strip(), TAG)
+
+        self.log.write_text("")
+        retry = self._run()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn(
+            f"docker push ghcr.io/lpmi-13/argo-remotelab-scenario-controller:{TAG}",
+            self._calls(),
+        )
+
+    def test_publish_uses_amd64_for_builds_pull_and_archive(self):
+        runtime_image = "public.ecr.aws/docker/library/postgres:18.6"
+        result = self._run(TAG, MISMATCH_IMAGE=runtime_image)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        builds = [call for call in calls if call.startswith("docker build ")]
+        self.assertEqual(len(builds), 7)
+        self.assertTrue(all(call.startswith("docker build --platform linux/amd64 ") for call in builds))
+        self.assertIn(f"docker image inspect --platform linux/amd64 {runtime_image}", calls)
+        self.assertIn(f"docker pull --platform linux/amd64 {runtime_image}", calls)
+        self.assertTrue(any(call.startswith("docker save --platform linux/amd64 -o ") for call in calls))
+        self.assertIn(
+            f"docker image inspect --platform linux/amd64 ghcr.io/lpmi-13/argo-remotelab-k3s-rootfs:{TAG}",
+            calls,
+        )
+
+    def test_standalone_push_rejects_an_arm64_only_image(self):
+        image = f"ghcr.io/lpmi-13/argo-remotelab-scenario-controller:{TAG}"
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts/push-images.sh")],
+            cwd=self.repo,
+            env={**self.env, "IMAGE_TAG": TAG, "MISMATCH_IMAGE": image},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("linux/amd64", result.stderr)
+        self.assertFalse(any(call.startswith("docker push ") for call in self._calls()))
 
     def test_missing_labctl_fails_before_build(self):
         (self.bin_dir / "labctl").unlink()
@@ -134,10 +211,12 @@ esac
         )
         versions.write_text(text)
 
-    def test_without_tag_publishes_next_version_everywhere(self):
+    def test_without_tag_uses_pinned_version_everywhere(self):
         self._set_current_tag("v09")
+        self.publish_tag_file.write_text("v10\n")
         result = self._run(TEST_TAG="v10")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.publish_tag_file.read_text().strip(), "v10")
         calls = self._calls()
         for repo in ("scenario-controller", "argocd-tools", "django",
                      "learning-service", "lab-gateway", "lab-terminal", "k3s-rootfs"):
@@ -151,12 +230,24 @@ esac
             (self.repo / "manifests/applications/scenario-controller.yaml").read_text(),
         )
 
-    def test_without_tag_rejects_a_tag_it_cannot_increment(self):
-        self._set_current_tag("release-a")
+    def test_without_tag_requires_pinned_target_file(self):
+        self.publish_tag_file.unlink()
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pass a new tag explicitly", result.stderr)
+        self.assertIn("pass a new image tag explicitly", result.stderr)
         self.assertEqual(self._calls(), [])
+
+    def test_without_tag_after_success_does_nothing(self):
+        self._set_current_tag("v09")
+        self.publish_tag_file.write_text("v10\n")
+        first = self._run(TEST_TAG="v10")
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+        self.log.write_text("")
+        retry = self._run(TEST_TAG="v10")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self._calls(), [])
+        self.assertEqual(self.publish_tag_file.read_text().strip(), "v10")
 
     def test_remote_failure_can_be_retried_without_rebuilding(self):
         result = self._run(TAG, FAIL_REMOTE_UPDATE="1")

@@ -38,8 +38,8 @@ first_party_images=(
 ensure_image() {
   local image="$1"
 
-  if ! docker image inspect "${image}" >/dev/null 2>&1; then
-    echo "error: Docker image ${image} does not exist." >&2
+  if ! docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
+    echo "error: Docker image ${image} for ${IXIMIUZ_IMAGE_PLATFORM} does not exist." >&2
     exit 1
   fi
 }
@@ -47,12 +47,12 @@ ensure_image() {
 pull_if_missing() {
   local image="$1"
 
-  if docker image inspect "${image}" >/dev/null 2>&1; then
+  if docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
     return 0
   fi
 
-  echo "Pulling ${image}..."
-  docker pull "${image}"
+  echo "Pulling ${image} for ${IXIMIUZ_IMAGE_PLATFORM}..."
+  docker pull --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}"
 }
 
 # GHCR can reject the manifest with "unknown blob" when it is pushed right after
@@ -62,11 +62,20 @@ push_image() {
   local image="$1"
   local max_attempts=3
   local attempt
+  local push_log
+
+  push_log="$(mktemp)"
 
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     echo "Pushing ${image} (attempt ${attempt}/${max_attempts})..."
-    if docker push "${image}"; then
+    if docker push "${image}" 2>&1 | tee "${push_log}"; then
+      rm -f "${push_log}"
       return 0
+    fi
+    if grep -Eiq 'unauthenticated|unauthorized|no basic auth credentials|denied:.*(permission|access|authorization|token)' "${push_log}"; then
+      echo "error: GHCR rejected push credentials for ${image}; sign in with a token that has write:packages (see README.md)." >&2
+      rm -f "${push_log}"
+      return 1
     fi
     if ((attempt < max_attempts)); then
       echo "warning: pushing ${image} failed; retrying in $((attempt * 15))s..." >&2
@@ -74,6 +83,7 @@ push_image() {
     fi
   done
 
+  rm -f "${push_log}"
   echo "error: pushing ${image} failed after ${max_attempts} attempts." >&2
   return 1
 }
@@ -122,22 +132,22 @@ done < <(unique_images "${all_runtime_images[@]}")
 
 if [[ "${build_images}" != "0" ]]; then
   echo "Building ${scenario_controller_image}..."
-  docker build -t "${scenario_controller_image}" "${repo_root}/scenario-controller"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -t "${scenario_controller_image}" "${repo_root}/scenario-controller"
 
   echo "Building ${argocd_tools_image}..."
-  docker build -t "${argocd_tools_image}" "${repo_root}/docker/argocd-tools"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -t "${argocd_tools_image}" "${repo_root}/docker/argocd-tools"
 
   echo "Building ${django_image}..."
-  docker build -t "${django_image}" "${repo_root}/sample-django-app"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -t "${django_image}" "${repo_root}/sample-django-app"
 
   echo "Building ${learning_service_image}..."
-  docker build -f "${repo_root}/learning-service/Dockerfile" -t "${learning_service_image}" "${repo_root}"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -f "${repo_root}/learning-service/Dockerfile" -t "${learning_service_image}" "${repo_root}"
 
   echo "Building ${lab_gateway_image}..."
-  docker build -f "${repo_root}/lab-gateway/Dockerfile" -t "${lab_gateway_image}" "${repo_root}"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -f "${repo_root}/lab-gateway/Dockerfile" -t "${lab_gateway_image}" "${repo_root}"
 
   echo "Building ${lab_terminal_image}..."
-  docker build -f "${repo_root}/lab-terminal/Dockerfile" -t "${lab_terminal_image}" "${repo_root}"
+  docker build --platform "${IXIMIUZ_IMAGE_PLATFORM}" -f "${repo_root}/lab-terminal/Dockerfile" -t "${lab_terminal_image}" "${repo_root}"
 fi
 
 if [[ "${pull_runtime_images}" != "0" ]]; then
@@ -180,15 +190,17 @@ bash "${repo_root}/scripts/update-version-refs.sh" \
   --rootfs-image "${rootfs_image}"
 
 echo "Saving Kubernetes images into the rootfs build context..."
-docker save -o "${build_context}/playground/iximiuz/k3s-images.tar" \
+docker save --platform "${IXIMIUZ_IMAGE_PLATFORM}" -o "${build_context}/playground/iximiuz/k3s-images.tar" \
   "${first_party_images[@]}" \
   "${runtime_images[@]}"
 
 echo "Building ${rootfs_image}..."
 docker build \
+  --platform "${IXIMIUZ_IMAGE_PLATFORM}" \
   --build-arg ROOTFS_RELEASE="${rootfs_release}" \
   -t "${rootfs_image}" \
   "${build_context}"
+ensure_image "${rootfs_image}"
 
 if [[ "${push_rootfs_image}" != "0" ]]; then
   push_image "${rootfs_image}"

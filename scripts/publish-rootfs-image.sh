@@ -11,23 +11,15 @@ Usage: bash scripts/publish-rootfs-image.sh [new-image-tag]
 
 Builds and pushes the first-party images and iximiuz rootfs image, then updates
 the checked-in image references and the remote iximiuz playground after a
-successful push. Without a tag, it publishes the next version after the current
-one in scripts/lib/versions.sh (v12 becomes v13). --sync-remote retries only the
-playground update.
+successful push. Without a tag, it reuses scripts/lib/publish-target-tag, so
+retries do not choose a new version. Pass a new tag to start another release
+or to create the target file if it is missing.
+--sync-remote retries only the playground update.
 EOF
 }
 
-next_image_tag() {
-  local current="$1"
-
-  if [[ ! "${current}" =~ ^v([0-9]+)$ ]]; then
-    echo "error: cannot increment image tag '${current}'; pass a new tag explicitly." >&2
-    return 1
-  fi
-  printf 'v%d\n' "$((10#${BASH_REMATCH[1]} + 1))"
-}
-
 playground_manifest="${repo_root}/playground/iximiuz/manifest.yaml"
+publish_tag_file="${repo_root}/scripts/lib/publish-target-tag"
 playground_name="$(awk '/^name:[[:space:]]*/ { print $2; exit }' "${playground_manifest}")"
 if [[ -z "${playground_name}" ]]; then
   echo "error: could not read the playground name from ${playground_manifest}." >&2
@@ -76,8 +68,11 @@ fi
 
 if [[ $# -eq 1 ]]; then
   image_tag="$1"
+elif [[ -f "${publish_tag_file}" ]]; then
+  image_tag="$(cat "${publish_tag_file}")"
 else
-  image_tag="$(next_image_tag "${DEFAULT_FIRST_PARTY_IMAGE_TAG}")"
+  echo "error: missing ${publish_tag_file}; pass a new image tag explicitly." >&2
+  exit 1
 fi
 if [[ ! "${image_tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
   echo "error: invalid image tag '${image_tag}'." >&2
@@ -85,9 +80,17 @@ if [[ ! "${image_tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
 fi
 
 rootfs_image="${ROOTFS_IMAGE_REPO}:${image_tag}"
+if [[ $# -eq 0 && "${image_tag}" == "${DEFAULT_FIRST_PARTY_IMAGE_TAG}" && "${rootfs_image}" == "${DEFAULT_IXIMIUZ_ROOTFS_IMAGE}" ]]; then
+  echo "${image_tag} is already referenced by this checkout; nothing to publish. Use --sync-remote to retry a failed playground update."
+  exit 0
+fi
 if [[ "${image_tag}" == "${DEFAULT_FIRST_PARTY_IMAGE_TAG}" || "${rootfs_image}" == "${DEFAULT_IXIMIUZ_ROOTFS_IMAGE}" ]]; then
   echo "error: ${image_tag} is already referenced by this checkout; choose a new image tag." >&2
   exit 1
+fi
+
+if [[ $# -eq 1 ]]; then
+  printf '%s\n' "${image_tag}" > "${publish_tag_file}"
 fi
 
 ensure_labctl_authenticated
