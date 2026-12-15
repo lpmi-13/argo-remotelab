@@ -104,20 +104,21 @@ manifest_images() {
 }
 
 unique_images() {
-  local image
-  declare -A seen=()
-
-  for image in "$@"; do
-    [[ -n "${image}" ]] || continue
-    if [[ -z "${seen[$image]+x}" ]]; then
-      seen["${image}"]=1
-      printf '%s\n' "${image}"
-    fi
-  done
+  # The documented macOS publish command uses the system Bash 3.2, which has
+  # neither associative arrays nor mapfile.
+  printf '%s\n' "$@" | awk 'NF && !seen[$0]++'
 }
 
-mapfile -t argocd_install_images < <(manifest_images "${repo_root}/manifests/gitops/argocd-install.yaml")
-mapfile -t runtime_images < <(unique_images "${runtime_images[@]}" "${argocd_install_images[@]}")
+argocd_install_images=()
+while IFS= read -r image; do
+  argocd_install_images+=("${image}")
+done < <(manifest_images "${repo_root}/manifests/gitops/argocd-install.yaml")
+
+all_runtime_images=("${runtime_images[@]}" "${argocd_install_images[@]}")
+runtime_images=()
+while IFS= read -r image; do
+  runtime_images+=("${image}")
+done < <(unique_images "${all_runtime_images[@]}")
 
 if [[ "${build_images}" != "0" ]]; then
   echo "Building ${scenario_controller_image}..."

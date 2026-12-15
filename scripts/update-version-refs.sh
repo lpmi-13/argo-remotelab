@@ -23,6 +23,13 @@ escape_sed_replacement() {
   printf '%s' "$1" | sed 's#[/&]#\\&#g'
 }
 
+replace_in_file() {
+  local expression="$1" file="$2"
+  # Both BSD sed (macOS) and GNU sed accept a backup suffix with -i.
+  sed -E -i.bak "$expression" "$file"
+  rm -f "${file}.bak"
+}
+
 validate_tag() {
   local tag="$1"
 
@@ -108,21 +115,21 @@ if [[ -n "${app_image_tag}" ]]; then
     test -f "${file}" || { echo "error: missing file ${file}." >&2; exit 1; }
   done
 
-  sed -E -i \
+  replace_in_file \
     "s#^(readonly DEFAULT_FIRST_PARTY_IMAGE_TAG=\").*(\")#\1${escaped_tag}\2#" \
     "${versions_file}"
-  sed -E -i \
+  replace_in_file \
     "s#^([[:space:]]*tag: ).*#\1${escaped_tag}#" \
     "${django_values}"
-  sed -E -i \
+  replace_in_file \
     "s#(ghcr\.io/lpmi-13/argo-remotelab-scenario-controller:)[A-Za-z0-9_.-]+#\1${escaped_tag}#" \
     "${scenario_controller_manifest}"
   for file in "${learning_service_manifest}" "${lab_gateway_manifest}" "${lab_terminal_manifest}"; do
-    sed -E -i \
+    replace_in_file \
       "s#(ghcr\.io/lpmi-13/argo-remotelab-(learning-service|lab-gateway|lab-terminal):)[A-Za-z0-9_.-]+#\1${escaped_tag}#" \
       "${file}"
   done
-  sed -E -i \
+  replace_in_file \
     "s#(ghcr\.io/lpmi-13/argo-remotelab-argocd-tools:)[A-Za-z0-9_.-]+#\1${escaped_tag}#" \
     "${argocd_tools_manifest}"
 fi
@@ -136,10 +143,10 @@ if [[ -n "${rootfs_image}" ]]; then
     test -f "${file}" || { echo "error: missing file ${file}." >&2; exit 1; }
   done
 
-  sed -E -i \
+  replace_in_file \
     "s#^(readonly DEFAULT_IXIMIUZ_ROOTFS_IMAGE=\").*(\")#\1${escaped_rootfs}\2#" \
     "${versions_file}"
-  sed -E -i \
+  replace_in_file \
     "s#^([[:space:]]*- source: ).*#\1${escaped_manifest_source}#" \
     "${playground_manifest}"
 fi

@@ -142,10 +142,11 @@ class LearningServiceTests(unittest.TestCase):
         catalog = {item["id"]: item for item in server.public_catalog()["scenarios"]}
         self.assertEqual(catalog["hmac-mismatch"]["title"],
                          "An encrypted value blocked the shop release")
-        self.assertIn("the selected environment", catalog["hmac-mismatch"]["brief"])
+        self.assertIn("production or staging", catalog["hmac-mismatch"]["brief"])
         self.assertNotIn("authentication", catalog["hmac-mismatch"]["brief"].lower())
         for name, item in catalog.items():
             with self.subTest(scenario=name):
+                self.assertNotIn("the the", item["brief"].lower())
                 view = server.build_session_view(session(name), {"state": "READY"}, probe(), False)
                 self.assertEqual(view["scenario"]["title"], item["title"])
                 self.assertEqual(view["briefing"]["headline"], item["title"])

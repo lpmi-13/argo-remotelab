@@ -236,7 +236,7 @@ def public_catalog():
     return {"version": CATALOG["version"], "levels": CATALOG["levels"],
             "scenarios": [{"id": p["id"], "title": p["briefing"]["headline"], "level": p["level"],
                            "brief": expand(p["briefing"]["summary"],
-                                           {"environment": "the selected environment"}),
+                                           {"environment": "production or staging"}),
                            "fix_surface": p["fix_surface"]}
                           for p in PACKS.values()]}
 

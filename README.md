@@ -4,7 +4,7 @@
 
 This recording predates the new curriculum order. The first mission now goes straight from the Application to History; the next mission covers health.
 
-Argo RemoteLab teaches a new operator to find deployment evidence in the Argo CD console and use that evidence to repair a GitOps release. The [UI plan](WRAPPING_UI_PLAN.md) describes the curriculum and architecture; [Phase 0 findings](docs/WRAPPING_UI_PHASE0.md) record what has been verified against pinned components and what still needs a running lab. The [ELK-Guide history review](docs/ELK_GUIDE_HISTORY_LESSONS.md) records the lessons applied to this coach.
+Argo RemoteLab teaches a new operator to find deployment evidence in the Argo CD console and use that evidence to repair a GitOps release. The [UI plan](WRAPPING_UI_PLAN.md) describes the curriculum and architecture; [Phase 0 findings](docs/WRAPPING_UI_PHASE0.md) record what has been verified against pinned components and what still needs a running lab. The [related lab history review](docs/ELK_GUIDE_HISTORY_LESSONS.md) records startup and user experience lessons applied here.
 
 ## First time here?
 
@@ -125,6 +125,13 @@ version waits for the existing workloads and keeps learner state. If recovery
 fails, the service reports the failure and retries without deleting namespaces.
 Bump `provision_version` in the bootstrap script when an image or deployment
 schema change requires a fresh lab build.
+
+Release history seeding waits for all five Applications to be Healthy and
+Synced at each revision. Learner services start during that wait, and the
+gateway is deployed last so the playground becomes ready only after the
+baseline and release history are usable. The sample shop checks readiness
+every two seconds from container start; failed checks keep the Deployment
+unavailable until the app answers.
 
 ## Publish an iximiuz rootfs image
 

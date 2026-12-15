@@ -82,7 +82,7 @@ spec:
             path: {{ .Values.healthCheck.path }}
             port: {{ .Values.service.port }}
           initialDelaySeconds: {{ .Values.healthCheck.readinessInitialDelay }}
-          periodSeconds: 10
+          periodSeconds: 2
         livenessProbe:
           httpGet:
             path: {{ .Values.healthCheck.path }}

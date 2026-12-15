@@ -38,7 +38,7 @@ persistence:
 
 healthCheck:
   path: /api/health/
-  readinessInitialDelay: 15
+  readinessInitialDelay: 0
   livenessInitialDelay: 30
 
 # A release verification hook is enabled only in the stuck-sync exercise.

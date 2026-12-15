@@ -191,6 +191,8 @@
       mission.textContent=initialView?.briefing?.headline||'Argo CD mission';
       const phase={CREATED:'Starting the mission…',RESETTING:'Restoring the shop environment…',
         INJECTING:'Applying the scenario changes…',AWAITING_DETECTION:'Waiting for the scenario evidence to appear…'};
+      let signInSince=0;
+      let disconnectedSince=0;
       async function watch(){
         while(true){
           try{
@@ -199,11 +201,13 @@
             if(response.status===404){fail('This mission is no longer available. Start a new one from the launcher.');return}
             if(!response.ok)throw new Error(run.error||'The lab is temporarily unavailable.');
             if(run.id!==pending.run_id)throw new Error('The lab returned a different mission.');
+            disconnectedSince=0;
             if(['FAILED','ABORTED','COMPLETED'].includes(run.state)){
               fail(run.error||(run.state==='ABORTED'?'This mission was replaced by another run.':'The mission ended before it became ready.'));
               return;
             }
             if(['READY','INVESTIGATING','FIXED'].includes(run.state)){
+              if(!signInSince)signInSince=Date.now();
               setStatus('Scenario ready. Connecting to Argo CD…');
               const login=await fetch('/coach/learning/api/auth/argocd',{credentials:'same-origin',cache:'no-store'});
               const auth=await login.json();
@@ -224,7 +228,19 @@
               return;
             }
             setStatus(phase[run.state]||'Preparing the scenario…');
-          }catch(error){setStatus('Connection interrupted. Retrying…')}
+          }catch(error){
+            if(signInSince){
+              if(Date.now()-signInSince>=60000){
+                fail('Argo CD sign-in did not recover. Return to the launcher and try again.');
+                return;
+              }
+              setStatus('Scenario ready. Waiting for Argo CD sign-in…');
+            }else{
+              if(!disconnectedSince)disconnectedSince=Date.now();
+              setStatus('Connection interrupted. Retrying…');
+              if(Date.now()-disconnectedSince>=30000)returnLink.hidden=false;
+            }
+          }
           await delay(2000);
         }
       }

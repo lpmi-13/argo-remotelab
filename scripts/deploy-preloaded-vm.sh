@@ -165,7 +165,6 @@ init_gitea_repo() {
         -H "Content-Type: application/json" \
         -u "remotelab:remotelab" \
         -d '{"name":"django-app","description":"Django app with Helm chart and SOPS secrets","private":false,"auto_init":true,"default_branch":"main"}' >/dev/null
-    sleep 3
 
     work_dir="$(mktemp -d)"
     trap "rm -rf '${work_dir}'" RETURN
@@ -209,7 +208,19 @@ READMEEOF
     git commit -q -m "Initial commit: Django app with Helm chart and SOPS secrets"
     git tag baseline
     git remote add origin "http://remotelab:remotelab@127.0.0.1:30082/remotelab/django-app.git"
-    git push -f -u origin main -q
+    # Gitea's create response usually means the repository is ready. Retry a
+    # short-lived initialization race instead of always sleeping three seconds.
+    local attempt
+    for attempt in $(seq 1 10); do
+        if GIT_TERMINAL_PROMPT=0 git push -f -u origin main -q 2>"${work_dir}/push-error"; then
+            break
+        fi
+        if (( attempt == 10 )); then
+            cat "${work_dir}/push-error" >&2
+            return 1
+        fi
+        sleep 0.5
+    done
     git push origin baseline -q
 
     cd "${REPO_DIR}"
@@ -307,24 +318,19 @@ run_phase "Django Applications manifest apply" kubectl apply -f "${REPO_DIR}/arg
 run_phase "Platform Applications manifest apply" kubectl apply -f "${REPO_DIR}/argocd-apps/platform-apps.yaml"
 run_phase "Gitea webhook configuration" bash "${REPO_DIR}/scripts/configure-gitea-webhook.sh" "${GITEA_URL}"
 
-phase_started=$SECONDS
-log_phase "START initial Django readiness"
-for _ in $(seq 1 36); do
-    ready_replicas="$(kubectl -n applications get deployment django -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
-    if [[ "${ready_replicas:-0}" -ge 1 ]]; then
-        break
-    fi
-    sleep 5
-done
-log_phase "DONE initial Django readiness ($((SECONDS - phase_started))s)"
+# These services can start during the initial Argo sync and release history
+# seeding. The gateway remains last so its health check is the ready signal.
+run_phase "scenario controller manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/scenario-controller.yaml"
+run_phase "learning service manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/learning-service.yaml"
+run_phase "lab terminal manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/lab-terminal.yaml"
+
+# This waits for all five Applications to be Healthy and Synced at each release,
+# including the first Django deployment. A separate pod readiness poll delayed
+# startup without adding a stronger check.
 run_phase "release history seeding" bash "${REPO_DIR}/scripts/seed-history.sh" "${GITEA_URL}"
 
-run_phase "scenario controller manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/scenario-controller.yaml"
 run_phase "scenario controller rollout" kubectl -n applications rollout status deployment/scenario-controller --timeout=180s
-
-run_phase "learning service manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/learning-service.yaml"
 run_phase "learning service rollout" kubectl -n applications rollout status deployment/learning-service --timeout=180s
-run_phase "lab terminal manifest apply" kubectl apply -f "${REPO_DIR}/manifests/applications/lab-terminal.yaml"
 run_phase "lab terminal rollout" kubectl -n applications rollout status deployment/lab-terminal --timeout=180s
 run_phase "lab gateway manifest apply" apply_preloaded_gateway
 run_phase "lab gateway rollout" kubectl -n applications rollout status deployment/lab-gateway --timeout=180s

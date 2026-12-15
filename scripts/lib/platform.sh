@@ -101,6 +101,28 @@ check_kubernetes_available() {
     kubectl cluster-info &>/dev/null 2>&1
 }
 
+# Print the kubeconfig file that holds context $1 when it is NOT in the user's own kubeconfig.
+# Colima adds the lab context to ~/.kube/config when the profile starts, but other tools that rewrite that file
+# (cluster-login helpers, `aws eks update-kubeconfig`, ...) can drop it while the cluster keeps running. Colima also
+# leaves its working copy at ~/.kube/.colima-<profile>/colima-temp, which still has the context. The context is only
+# ever read from these files; they are never modified, and the user's active context is never changed.
+find_fallback_kubeconfig() {
+    local context="$1"
+    local profile="${COLIMA_PROFILE:-argo-remotelab}"
+    local candidate
+    local candidates=("${HOME}/.kube/.colima-${profile}/colima-temp")
+    # Colima's default profile writes to ~/.kube/.colima/colima-temp
+    [[ "$profile" == "default" ]] && candidates+=("${HOME}/.kube/.colima/colima-temp")
+    for candidate in "${candidates[@]}"; do
+        [[ -r "$candidate" ]] || continue
+        if kubectl --kubeconfig "$candidate" config get-contexts "$context" -o name 2>/dev/null | grep -Fxq "$context"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 switch_to_local_context() {
     local target_context
     target_context=$(detect_local_context)
@@ -108,9 +130,16 @@ switch_to_local_context() {
     if [[ "$PLATFORM" == "macos" && "${COLIMA_REGISTRY_REQUIRED:-true}" == true ]]; then
         ensure_colima_registry_access "${COLIMA_PROFILE:-argo-remotelab}" || return $?
     fi
+    # Empty means "the user's own kubeconfig" (default resolution); otherwise read the context from this file.
+    local source_kubeconfig=""
     if ! kubectl config get-contexts "$target_context" -o name 2>/dev/null | grep -Fxq "$target_context"; then
-        error "Local Kubernetes context ${target_context} is missing"
-        return 1
+        if source_kubeconfig=$(find_fallback_kubeconfig "$target_context"); then
+            warning "Context ${target_context} is not in your kubeconfig; using Colima's copy at ${source_kubeconfig}"
+        else
+            error "Local Kubernetes context ${target_context} is missing from your kubeconfig and Colima's working copy"
+            error "Check the profile is running ('colima list'); restarting it ('colima stop && colima start -p ${COLIMA_PROFILE:-argo-remotelab}') re-adds the context"
+            return 1
+        fi
     fi
 
     # A minified kubeconfig keeps every command in this script, including Helm,
@@ -118,7 +147,13 @@ switch_to_local_context() {
     local lab_kubeconfig
     lab_kubeconfig=$(mktemp "${TMPDIR:-/tmp}/argo-remotelab-kubeconfig.XXXXXX") || return 1
     chmod 600 "$lab_kubeconfig"
-    if ! kubectl config view --raw --flatten --minify --context="$target_context" > "$lab_kubeconfig"; then
+    local isolated=0
+    if [[ -n "$source_kubeconfig" ]]; then
+        KUBECONFIG="$source_kubeconfig" kubectl config view --raw --flatten --minify --context="$target_context" > "$lab_kubeconfig" || isolated=1
+    else
+        kubectl config view --raw --flatten --minify --context="$target_context" > "$lab_kubeconfig" || isolated=1
+    fi
+    if [[ "$isolated" -ne 0 ]]; then
         rm -f "$lab_kubeconfig"
         error "Could not isolate context ${target_context}"
         return 1

@@ -60,16 +60,17 @@ playground:
         #!/bin/bash
         set -euo pipefail
 
-        for _ in $(seq 1 360); do
-          curl -fsS http://127.0.0.1:30080/healthz >/dev/null && exit 0
-          sleep 5
+        deadline=$((SECONDS + 1800))
+        while (( SECONDS < deadline )); do
+          curl -fsS --max-time 1 http://127.0.0.1:30080/healthz >/dev/null 2>&1 && exit 0
+          sleep 1
         done
         echo 'lab gateway did not become ready' >&2
         exit 1
   accessControl:
     canList:
-      - owner
+      - anyone
     canRead:
-      - owner
+      - anyone
     canStart:
-      - owner
+      - anyone

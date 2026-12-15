@@ -23,29 +23,31 @@ git -C "$work_dir" config user.name "Release Manager"
 apps=(shop-web-prod shop-web-staging platform-config release-policy ingress-config)
 
 wait_for_revision() {
-  local wanted="$1" app current health sync
-  for app in "${apps[@]}"; do
-    local deadline=$((SECONDS + 300))
-    while (( SECONDS < deadline )); do
-      current="$(kubectl -n argocd get application "$app" -o jsonpath='{.status.sync.revision}' 2>/dev/null || true)"
-      health="$(kubectl -n argocd get application "$app" -o jsonpath='{.status.health.status}' 2>/dev/null || true)"
-      sync="$(kubectl -n argocd get application "$app" -o jsonpath='{.status.sync.status}' 2>/dev/null || true)"
-      if [[ "$current" == "$wanted" && "$health" == Healthy && "$sync" == Synced ]]; then
-        break
-      fi
-      sleep 3
-    done
-    if [[ "$current" != "$wanted" || "$health" != Healthy || "$sync" != Synced ]]; then
-      echo "baseline history did not sync for $app (revision=$current health=$health sync=$sync)" >&2
-      exit 1
+  local wanted="$1" status_json="" deadline=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    # One snapshot avoids fifteen kubectl processes per poll and checks every
+    # Application at the same revision before the next release is pushed.
+    status_json="$(kubectl -n argocd get applications "${apps[@]}" -o json 2>/dev/null || true)"
+    if [[ -n "$status_json" ]] && jq -e --arg wanted "$wanted" --argjson count "${#apps[@]}" '
+      (.items | length) == $count and
+      all(.items[]; .status.sync.revision == $wanted and
+                    .status.health.status == "Healthy" and
+                    .status.sync.status == "Synced")
+    ' <<< "$status_json" >/dev/null 2>&1; then
+      return 0
     fi
+    sleep 1
   done
+  echo "baseline history did not sync at ${wanted}" >&2
+  if [[ -n "$status_json" ]]; then
+    jq -r '.items[]? | "  \(.metadata.name): revision=\(.status.sync.revision // "unknown") health=\(.status.health.status // "unknown") sync=\(.status.sync.status // "unknown")"' \
+      <<< "$status_json" >&2 || true
+  fi
+  return 1
 }
 
 current="$(git -C "$work_dir" rev-parse HEAD)"
-for app in "${apps[@]}"; do
-  kubectl -n argocd annotate application "$app" argocd.argoproj.io/refresh=hard --overwrite >/dev/null
-done
+kubectl -n argocd annotate application "${apps[@]}" argocd.argoproj.io/refresh=hard --overwrite >/dev/null
 wait_for_revision "$current"
 if [[ "${mode}" == "--wait-only" ]]; then
   echo "  OK: All lab Applications are Healthy and Synced at ${current:0:10}"
@@ -70,9 +72,7 @@ for number in 1 2; do
   git -C "$work_dir" commit -q -m "chore: baseline release $number"
   git -C "$work_dir" push -q origin main
   current="$(git -C "$work_dir" rev-parse HEAD)"
-  for app in "${apps[@]}"; do
-    kubectl -n argocd annotate application "$app" argocd.argoproj.io/refresh=hard --overwrite >/dev/null
-  done
+  kubectl -n argocd annotate application "${apps[@]}" argocd.argoproj.io/refresh=hard --overwrite >/dev/null
   wait_for_revision "$current"
 done
 
