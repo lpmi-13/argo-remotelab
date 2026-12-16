@@ -277,13 +277,16 @@
   // Guided learners need an unobstructed Argo drawer. During a demonstration,
   // keep the explanation visible beside the drawer so the evidence and its
   // meaning can be read together.
-  function updateNativeOverlay() {
-    const open = Array.from(document.querySelectorAll(
+  function nativeOverlayVisible() {
+    return Array.from(document.querySelectorAll(
       '.popup-overlay, .sliding-panel, .application-deployment-history'))
       .some(element => {
         const box = element.getBoundingClientRect();
         return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== 'hidden';
       });
+  }
+  function updateNativeOverlay() {
+    const open = nativeOverlayVisible();
     if (open === nativeOverlayOpen) return;
     nativeOverlayOpen = open;
     host.toggleAttribute('data-native-overlay', open && view?.mode === 'demonstration');
@@ -999,6 +1002,14 @@
         <button class="secondary" data-action="retry-session">Retry</button></div></div>` : '';
       return;
     }
+    // Argo can hide a drawer without a DOM mutation that reaches our observer.
+    // Recheck before rendering so the learner can expand the coach afterward.
+    const overlayWasOpen = nativeOverlayOpen;
+    nativeOverlayOpen = nativeOverlayVisible();
+    if (overlayWasOpen && !nativeOverlayOpen && autoCollapsed) {
+      autoCollapsed = false;
+      collapsed = false;
+    }
     const debriefOpen = Boolean(view.feedback) && !debriefDismissed;
     host.toggleAttribute('data-debrief', debriefOpen);
     if (view.mode === 'demonstration' && autoCollapsed) {
@@ -1122,7 +1133,7 @@
         <div class="header"><span class="mark">Coach</span><span class="title">Lab terminal</span>
           <button class="icon-button" data-action="minimize-terminal" aria-label="Minimize terminal">−</button>
           <button class="icon-button" data-action="close-terminal" aria-label="Close terminal">×</button></div>
-        <iframe title="Lab terminal" src="/terminal/"></iframe></div>`;
+        <iframe title="Lab terminal" src="/terminal/?disableLeaveAlert=true"></iframe></div>`;
       dock = dockRoot.querySelector('.terminal-dock');
     }
     dock.toggleAttribute('data-minimized', terminalMinimized);

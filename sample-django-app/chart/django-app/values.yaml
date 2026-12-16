@@ -1,7 +1,7 @@
 image:
   registry: ghcr.io
   repository: lpmi-13/argo-remotelab-django
-  tag: v14
+  tag: v17
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

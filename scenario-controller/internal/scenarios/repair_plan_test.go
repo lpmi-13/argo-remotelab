@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -97,6 +98,11 @@ func decrypted(t *testing.T, keyFile, ciphertext string) map[string]any {
 }
 
 func TestRepairPlansRestoreTheBaseline(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		if _, err := exec.LookPath("busybox"); err != nil {
+			t.Skip("repair commands target BusyBox sed; install busybox to replay them on macOS")
+		}
+	}
 	for _, tool := range []string{"git", "bash", "sops", "age-keygen"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)

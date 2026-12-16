@@ -50,8 +50,9 @@ images=(
 )
 
 for image in "${images[@]}"; do
-  if ! docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
-    echo "error: Docker image ${image} for ${IXIMIUZ_IMAGE_PLATFORM} does not exist locally." >&2
+  actual_platform="$(docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" --format '{{.Os}}/{{.Architecture}}' "${image}" 2>/dev/null)" || actual_platform=""
+  if [[ "${actual_platform}" != "${IXIMIUZ_IMAGE_PLATFORM}" ]]; then
+    echo "error: Docker image ${image} is not available locally for ${IXIMIUZ_IMAGE_PLATFORM}." >&2
     exit 1
   fi
 done

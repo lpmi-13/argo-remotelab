@@ -170,7 +170,9 @@ checkout uses the same no-argument target.
 The iximiuz base rootfs is available only for `linux/amd64`. The publish
 builder uses that platform for all six lab images, the pulled runtime images,
 the preloaded image archive, and the rootfs. Publishing from Apple Silicon
-therefore requires a Docker engine that can build `linux/amd64` images.
+therefore requires a Docker engine that can build `linux/amd64` images. The
+builder explicitly pulls each runtime image for that platform because a local
+image index can exist without the `amd64` layers needed by `docker save`.
 
 The rootfs preloads ten Kubernetes images: the six lab images, PostgreSQL,
 Gitea, Argo CD, and Redis. The PostgreSQL and Gitea init containers reuse their
@@ -202,6 +204,7 @@ python3 tests/live_mode_matrix.py --context colima-argo-remotelab
 python3 tests/live_terminal_fix.py --context colima-argo-remotelab
 cd scenario-recorder && npm ci && KUBE_CONTEXT=colima-argo-remotelab npm run record
 KUBE_CONTEXT=colima-argo-remotelab npm run guided
+LAB_MODE=challenge KUBE_CONTEXT=colima-argo-remotelab npm run guided
 KUBE_CONTEXT=colima-argo-remotelab npm run demo
 DEMO_ONLY_SCENARIO=missing-configmap KUBE_CONTEXT=colima-argo-remotelab npm run demo
 ```

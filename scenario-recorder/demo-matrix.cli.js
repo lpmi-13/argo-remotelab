@@ -15,8 +15,15 @@ async (page) => {
     (!selection.level || Number(selection.level) === level));
   if (!scenarios.length) throw new Error(`No missions match ${JSON.stringify(selection)}`);
   const results = [];
+  await page.evaluate(() => sessionStorage.setItem('argo-coach:demo-matrix-results', '[]'));
   for (const [scenario, level, surface] of scenarios) {
     const observations = [];
+    const dialogs = [];
+    const acceptDialog = dialog => {
+      dialogs.push({type: dialog.type(), url: page.url()});
+      dialog.accept().catch(() => {});
+    };
+    page.on('dialog', acceptDialog);
     let gitSourceSeen = false;
     let gitCommit = '';
     let outcome = 'timed out';
@@ -26,11 +33,20 @@ async (page) => {
       await page.locator('#scenario').selectOption(scenario);
       await page.locator('#environment').selectOption(environment);
       await page.locator('#start').click();
-      await page.waitForFunction(() => {
-        const button = document.querySelector('#argocd-coach-host')?.shadowRoot?.querySelector('[data-action="begin"]');
-        return button && !button.disabled;
+      const launch = await page.waitForFunction(() => {
+        const root = document.querySelector('#argocd-coach-host')?.shadowRoot;
+        const button = root?.querySelector('[data-action="begin"]');
+        const error = root?.querySelector('.message.error')?.textContent ||
+          document.querySelector('#status.error')?.textContent ||
+          document.querySelector('#return:not([hidden])')?.parentElement?.querySelector('#status')?.textContent;
+        if (error) return {error};
+        if (button && !button.disabled) return {begin: true};
+        if (root?.querySelector('[data-action="stop"], #debrief-title')) return {alreadyStarted: true};
+        return false;
       }, null, {timeout: 600000});
-      if (!autoplay) await page.locator('#argocd-coach-host [data-action="begin"]').click();
+      const launchState = await launch.jsonValue();
+      if (launchState.error) throw new Error(`launch failed: ${launchState.error.slice(0, 180)}`);
+      if (launchState.begin && !autoplay) await page.locator('#argocd-coach-host [data-action="begin"]').click();
       for (let turn = 0; turn < 600; turn += 1) {
         let state;
         try {
@@ -40,7 +56,11 @@ async (page) => {
             const response = await fetch(`/coach/learning/api/sessions/${handoff.session}`, {
               headers: {Authorization: `Bearer ${handoff.token}`},
             });
+            if (!response.ok) throw new Error(`session returned ${response.status}`);
             const session = await response.json();
+            const runResponse = await fetch(`/coach/learning/api/runs/${handoff.run}`);
+            if (!runResponse.ok) throw new Error(`run returned ${runResponse.status}`);
+            const run = await runResponse.json();
             const advance = root?.querySelector('[data-action="advance"]');
             return {
               url: location.href,
@@ -48,7 +68,9 @@ async (page) => {
               available: session.next_check?.available,
               revision: session.revision,
               state: session.state,
-              message: root?.querySelector('.message.error[role="status"]')?.textContent,
+              runState: run.state,
+              runError: run.error,
+              message: root?.querySelector('.message.error')?.textContent,
               debrief: Boolean(root?.querySelector('#debrief-title')),
               canAdvance: Boolean(advance && advance.getBoundingClientRect().width > 0 &&
                 advance.getBoundingClientRect().height > 0),
@@ -56,7 +78,7 @@ async (page) => {
           });
         } catch (error) {
           // A coach navigation can abort this fetch before the context is torn down.
-          if (/Execution context was destroyed|navigation|Failed to fetch/.test(error.message)) {
+          if (/Execution context was destroyed|navigation|Failed to fetch|session returned (502|503|504)/.test(error.message)) {
             await page.waitForTimeout(500);
             continue;
           }
@@ -71,11 +93,21 @@ async (page) => {
             state: state.state, message: state.message, url: state.url});
         }
         if (state.debrief) {
-          const runState = await page.evaluate(async () => {
-            const handoff = JSON.parse(sessionStorage.getItem('argo-coach:handoff'));
-            const response = await fetch(`/coach/learning/api/runs/${handoff.run}`);
-            return (await response.json()).state;
-          });
+          let runState;
+          try {
+            runState = await page.evaluate(async () => {
+              const handoff = JSON.parse(sessionStorage.getItem('argo-coach:handoff'));
+              const response = await fetch(`/coach/learning/api/runs/${handoff.run}`);
+              if (!response.ok) throw new Error(`run returned ${response.status}`);
+              return (await response.json()).state;
+            });
+          } catch (error) {
+            if (/Execution context was destroyed|navigation|Failed to fetch|run returned (502|503|504)/.test(error.message)) {
+              await page.waitForTimeout(500);
+              continue;
+            }
+            throw error;
+          }
           outcome = runState === 'COMPLETED' ? 'completed' : `debrief with run ${runState}`;
           // A Git repair ends by reviewing, in Gitea, the commit Argo deployed.
           const gitRepair = ['git', 'argo-and-git', 'terminal'].includes(surface);
@@ -86,6 +118,10 @@ async (page) => {
           break;
         }
         if (state.message) { outcome = 'demo error'; break; }
+        if (state.runState === 'FAILED' || state.runState === 'ABORTED') {
+          outcome = `${state.runState}: ${state.runError || 'no detail'}`;
+          break;
+        }
         if (state.state === 'FAILED' || state.state === 'ABORTED') {
           outcome = state.state;
           break;
@@ -99,9 +135,15 @@ async (page) => {
     } catch (error) {
       outcome = `runner error: ${error.message.slice(0, 250)}`;
     }
-    results.push({scenario, level, environment, outcome,
+    page.off('dialog', acceptDialog);
+    if (outcome === 'completed' && dialogs.length) {
+      outcome = `unexpected browser dialog: ${dialogs.map(dialog => dialog.type).join(', ')}`;
+    }
+    results.push({scenario, level, environment, outcome, dialogs,
       checks: [...new Set(observations.map(item => item.check).filter(Boolean))],
       last: observations.at(-1)});
+    await page.evaluate(results => sessionStorage.setItem('argo-coach:demo-matrix-results', JSON.stringify(results)), results)
+      .catch(() => {});
   }
   if (results.some(result => result.outcome !== 'completed')) {
     throw new Error(`Demo matrix failed: ${JSON.stringify(results)}`);

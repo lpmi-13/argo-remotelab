@@ -99,6 +99,7 @@ echo "Publishing ${image_tag} (replacing ${DEFAULT_FIRST_PARTY_IMAGE_TAG})..."
 IMAGE_TAG="${image_tag}" \
 ROOTFS_IMAGE="${rootfs_image}" \
 BUILD_IMAGES=1 \
+PULL_RUNTIME_IMAGES=1 \
 PUSH_IMAGES=1 \
 PUSH_ROOTFS_IMAGE=1 \
   bash "${repo_root}/scripts/build-rootfs-image.sh"

@@ -44,9 +44,23 @@ class PublishRootfsImageTests(unittest.TestCase):
         self._write_executable("docker", """#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\\n' "$*" >> "$CALL_LOG"
-if [[ "$1 $2" == 'image inspect' && "${MISMATCH_IMAGE:-}" == "${5:-}" && ! -f "$PULLED_MARKER" ]]; then exit 1; fi
-if [[ "$1" == pull && "${MISMATCH_IMAGE:-}" == "${4:-}" ]]; then : > "$PULLED_MARKER"; fi
-if [[ "$1" == save ]]; then : > "$5"; fi
+if [[ "$1 $2" == 'image inspect' ]]; then
+  image="${!#}"
+  if [[ "${MISMATCH_IMAGE:-}" == "$image" && ! -f "$PULLED_MARKER" ]]; then
+    printf '/\\n'
+  else
+    printf 'linux/amd64\\n'
+  fi
+  exit 0
+fi
+if [[ "$1" == pull && ( "${MISMATCH_IMAGE:-}" == "${4:-}" || "${UNAVAILABLE_EXPORT_IMAGE:-}" == "${4:-}" ) ]]; then : > "$PULLED_MARKER"; fi
+if [[ "$1" == save ]]; then
+  if [[ -n "${UNAVAILABLE_EXPORT_IMAGE:-}" && ! -f "$PULLED_MARKER" ]]; then
+    echo 'no suitable export target found: image does not provide linux/amd64' >&2
+    exit 53
+  fi
+  : > "$5"
+fi
 if [[ "$1" == build && "${FAIL_FIRST_BUILD:-0}" == 1 ]]; then exit 53; fi
 if [[ "$1" == push && "${AUTH_REJECTED:-0}" == 1 ]]; then
   echo 'error from registry: unauthenticated: User cannot be authenticated with the token provided.' >&2
@@ -164,17 +178,20 @@ esac
 
     def test_publish_uses_amd64_for_builds_pull_and_archive(self):
         runtime_image = "public.ecr.aws/docker/library/postgres:18.6"
-        result = self._run(TAG, MISMATCH_IMAGE=runtime_image)
+        result = self._run(TAG, UNAVAILABLE_EXPORT_IMAGE=runtime_image, PULL_RUNTIME_IMAGES="0")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self._calls()
         builds = [call for call in calls if call.startswith("docker build ")]
         self.assertEqual(len(builds), 7)
         self.assertTrue(all(call.startswith("docker build --platform linux/amd64 ") for call in builds))
-        self.assertIn(f"docker image inspect --platform linux/amd64 {runtime_image}", calls)
+        self.assertTrue(any(
+            call.startswith("docker image inspect --platform linux/amd64 --format ")
+            and call.endswith(runtime_image) for call in calls
+        ))
         self.assertIn(f"docker pull --platform linux/amd64 {runtime_image}", calls)
         self.assertTrue(any(call.startswith("docker save --platform linux/amd64 -o ") for call in calls))
         self.assertIn(
-            f"docker image inspect --platform linux/amd64 ghcr.io/lpmi-13/argo-remotelab-k3s-rootfs:{TAG}",
+            f"docker image inspect --platform linux/amd64 --format {{{{.Os}}}}/{{{{.Architecture}}}} ghcr.io/lpmi-13/argo-remotelab-k3s-rootfs:{TAG}",
             calls,
         )
 

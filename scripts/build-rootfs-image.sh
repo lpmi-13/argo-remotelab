@@ -37,20 +37,21 @@ first_party_images=(
 
 ensure_image() {
   local image="$1"
+  local actual_platform
 
-  if ! docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
-    echo "error: Docker image ${image} for ${IXIMIUZ_IMAGE_PLATFORM} does not exist." >&2
+  actual_platform="$(docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" --format '{{.Os}}/{{.Architecture}}' "${image}" 2>/dev/null)" || actual_platform=""
+  if [[ "${actual_platform}" != "${IXIMIUZ_IMAGE_PLATFORM}" ]]; then
+    echo "error: Docker image ${image} is not available locally for ${IXIMIUZ_IMAGE_PLATFORM}." >&2
     exit 1
   fi
 }
 
-pull_if_missing() {
+pull_for_platform() {
   local image="$1"
 
-  if docker image inspect --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}" >/dev/null 2>&1; then
-    return 0
-  fi
-
+  # With Docker's containerd image store, inspect can succeed for a manifest
+  # index even when this platform's layers are absent. An explicit pull ensures
+  # docker save can export the platform we need.
   echo "Pulling ${image} for ${IXIMIUZ_IMAGE_PLATFORM}..."
   docker pull --platform "${IXIMIUZ_IMAGE_PLATFORM}" "${image}"
 }
@@ -152,11 +153,11 @@ fi
 
 if [[ "${pull_runtime_images}" != "0" ]]; then
   for image in "${runtime_images[@]}"; do
-    pull_if_missing "${image}"
+    pull_for_platform "${image}"
   done
   if [[ "${build_images}" == "0" ]]; then
     for image in "${first_party_images[@]}"; do
-      pull_if_missing "${image}"
+      pull_for_platform "${image}"
     done
   fi
 fi

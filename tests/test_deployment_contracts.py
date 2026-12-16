@@ -62,7 +62,8 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertIn(f"{name}.applications.svc.cluster.local:{port}", config)
         for asset in re.findall(r'/coach/assets/([\w/.-]+)', config):
             self.assertTrue((ROOT / "argocd-coach/src" / asset).is_file() or
-                            (ROOT / "argocd-coach" / asset).is_file(), asset)
+                            (ROOT / "argocd-coach" / asset).is_file() or
+                            (ROOT / "lab-gateway/third_party/monaco-editor-0.33.0" / asset).is_file(), asset)
         self.assertIn("ttyd -W -b /terminal", (ROOT / "lab-terminal/entrypoint.sh").read_text())
         self.assertIn("set $terminal_upstream lab-terminal.applications.svc.cluster.local:7681;", config)
         self.assertIn("proxy_pass http://$terminal_upstream;", config)

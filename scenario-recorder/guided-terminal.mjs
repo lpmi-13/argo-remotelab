@@ -4,11 +4,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 
-// A browser-level Guided run: read the failure in Argo, repair it in the
-// docked terminal, then verify the deployed revision in Argo. Gitea serves
-// Git behind the scenes; its web editor is not part of this learner route.
+// A browser-level Guided or Challenge run: read the failure in Argo, repair
+// it in the docked terminal, then verify the deployed revision in Argo.
+// Set LAB_MODE=challenge to exercise the open-ended route.
 const contextName = process.env.KUBE_CONTEXT;
 const port = Number(process.env.LAB_PORT || 18080);
+const mode = process.env.LAB_MODE || 'guided';
+if (!['guided', 'challenge'].includes(mode)) throw new Error(`Unsupported LAB_MODE ${mode}`);
 const labURL = process.env.LAB_URL?.replace(/\/$/, '') || `http://127.0.0.1:${port}`;
 const artifacts = process.env.RECORDING_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'artifacts');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -69,12 +71,21 @@ async function openApplication(page) {
 
 async function answer(page, question, value, passed) {
   await showCoach(page);
-  await page.locator('#argocd-coach-host .card strong').filter({hasText: question})
+  await page.locator('#argocd-coach-host #check-form').filter({hasText: question})
     .waitFor({timeout: 30_000});
   await page.locator('#argocd-coach-host #check-answer').fill(value);
   await page.locator('#argocd-coach-host #check-form button[type="submit"]').click();
-  await page.locator('#argocd-coach-host .footer').filter({hasText: `${passed} of 3`})
-    .waitFor({timeout: 30_000});
+  await until(`evidence check ${passed}`, () => page.evaluate(async expected => {
+    const handoff = JSON.parse(sessionStorage.getItem('argo-coach:handoff') || 'null');
+    if (!handoff) return false;
+    const response = await fetch(`/coach/learning/api/sessions/${handoff.session}`, {
+      headers: {Authorization: `Bearer ${handoff.token}`},
+    });
+    if (!response.ok) throw new Error(`session returned ${response.status}`);
+    return (await response.json()).checks_passed >= expected;
+  }, passed), 30_000);
+  const continueButton = page.locator('#argocd-coach-host button[data-action="continue-step"]');
+  if (await continueButton.isVisible()) await continueButton.click();
 }
 
 async function main() {
@@ -86,7 +97,7 @@ async function main() {
   try {
     forward = await forwardGateway();
     const created = await api('/api/runs', {method: 'POST', body: JSON.stringify({
-      scenario: 'missing-configmap', mode: 'guided', environment: 'prod', seed: 0,
+      scenario: 'missing-configmap', mode, environment: 'prod', seed: 0,
     })});
     runID = created.run.id;
     await until('injected failure', async () => {
@@ -100,10 +111,10 @@ async function main() {
       ignoreHTTPSErrors: true, reducedMotion: 'reduce'});
     page = await context.newPage();
     const handoff = new URLSearchParams({coach_session: created.session.session_id,
-      coach_token: created.session.connection_token, coach_run: runID, coach_mode: 'guided'});
+      coach_token: created.session.connection_token, coach_run: runID, coach_mode: mode});
     await page.goto(`${labURL}/argocd/applications?${handoff}`, {waitUntil: 'domcontentloaded'});
     await page.locator('#argocd-coach-host button[data-action="begin"]').click();
-    await answer(page, 'Which Application matches this incident?', 'shop-web-prod', 1);
+    if (mode === 'guided') await answer(page, 'Which Application matches this incident?', 'shop-web-prod', 1);
 
     await openApplication(page);
     await page.locator('.application-resource-tree__node-title').first().waitFor({timeout: 30_000});
@@ -127,7 +138,22 @@ async function main() {
       await page.locator('body').getByText('EVENTS', {exact: true}).first().click();
     }
     await page.waitForURL(/tab=events/, {timeout: 30_000});
-    await answer(page, 'Which ConfigMap name is the pod trying to load?', 'django-app-missing-config', 2);
+    await until('Pod Events evidence', () => page.evaluate(async selectedMode => {
+      const handoff = JSON.parse(sessionStorage.getItem('argo-coach:handoff') || 'null');
+      if (!handoff) return false;
+      const response = await fetch(`/coach/learning/api/sessions/${handoff.session}`, {
+        headers: {Authorization: `Bearer ${handoff.token}`},
+      });
+      if (!response.ok) throw new Error(`session returned ${response.status}`);
+      const session = await response.json();
+      return selectedMode === 'guided' ?
+        session.next_check?.id === 'missing-name' && session.next_check.available :
+        session.targets.some(target => target.id === 'resource.events' && target.visited);
+    }, mode), 30_000);
+    await page.locator('.sliding-panel__close').first().click();
+    if (mode === 'guided') {
+      await answer(page, 'Which ConfigMap name is the pod trying to load?', 'django-app-missing-config', 2);
+    }
 
     // Close Argo's resource drawer so the terminal dock is easy to use.
     await page.goto(`${labURL}/argocd/applications`, {waitUntil: 'domcontentloaded'});
@@ -154,15 +180,26 @@ async function main() {
 
     const revision = fixed.revision.slice(0, 7);
     await openApplication(page);
-    const historyURL = new URL(page.url());
-    historyURL.searchParams.set('rollback', '0');
-    await page.goto(historyURL.toString(), {waitUntil: 'domcontentloaded'});
+    await page.getByRole('button', {name: /History and rollback/i}).click();
     const history = page.locator('.application-deployment-history').first();
     await history.waitFor({state: 'visible', timeout: 30_000});
     if (!(await history.innerText()).includes(revision)) {
       throw new Error(`Argo History did not display deployed revision ${revision}`);
     }
-    await answer(page, 'Which revision is now deployed after the fix?', revision, 3);
+    await until('History evidence', () => page.evaluate(async selectedMode => {
+      const handoff = JSON.parse(sessionStorage.getItem('argo-coach:handoff') || 'null');
+      if (!handoff) return false;
+      const response = await fetch(`/coach/learning/api/sessions/${handoff.session}`, {
+        headers: {Authorization: `Bearer ${handoff.token}`},
+      });
+      if (!response.ok) throw new Error(`session returned ${response.status}`);
+      const session = await response.json();
+      return selectedMode === 'guided' ?
+        session.next_check?.id === 'verify-revision' && session.next_check.available :
+        session.targets.some(target => target.id === 'app.history' && target.visited);
+    }, mode), 30_000);
+    await page.locator('.sliding-panel__close').first().click();
+    if (mode === 'guided') await answer(page, 'Which revision is now deployed after the fix?', revision, 3);
     await showCoach(page);
     await page.locator('#argocd-coach-host button[data-action="note"]').click();
     const note = {resource: 'Deployment/django', evidence: 'django-app-missing-config',
@@ -172,16 +209,18 @@ async function main() {
       await page.locator(`#argocd-coach-host #note-${field}`).fill(value);
     }
     await page.locator('#argocd-coach-host #note-form button[type="submit"]').click();
-    const completed = await until('Guided debrief', async () => {
+    const completed = await until(`${mode} debrief`, async () => {
       const session = await api(sessionPath, {headers});
       return session.state === 'COMPLETED' && session.feedback && session;
     }, 45_000);
-    if (completed.checks_passed !== 3 || !completed.feedback.durable ||
+    if ((mode === 'guided' && completed.checks_passed !== 3) ||
+        (mode === 'challenge' && completed.feedback.total !== 100) ||
+        !completed.feedback.durable ||
         !completed.feedback.evidence_map.some(item => item.target === 'resource.events' && item.visited) ||
         !completed.feedback.evidence_map.some(item => item.target === 'app.history' && item.visited)) {
-      throw new Error('Guided debrief is missing required Argo evidence or durable repair');
+      throw new Error(`${mode} debrief is missing required Argo evidence, score, or durable repair`);
     }
-    console.log(`PASS: Guided Argo evidence, terminal Git push, History verification, and debrief (${revision})`);
+    console.log(`PASS: ${mode} Argo evidence, terminal Git push, History verification, and debrief (${revision}; score ${completed.feedback.total})`);
   } catch (error) {
     if (page) console.error('Browser location at failure:', page.url());
     if (page) await page.screenshot({path: path.join(artifacts, 'guided-terminal-failure.png'),
